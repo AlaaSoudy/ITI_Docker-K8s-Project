@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>K8s Demo App</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f0f4f8; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+
+    .card { background: white; border-radius: 12px; padding: 2rem; width: 420px; box-shadow: 0 4px 20px rgba(0,0,0,.1); }
+    h1 { font-size: 1.4rem; color: #1e293b; margin-bottom: 1.5rem; text-align: center; }
+
+    /* Status indicator */
+    .status-bar { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: #64748b; margin-bottom: 1.5rem; padding: 8px 12px; background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+    .dot.green  { background: #22c55e; }
+    .dot.red    { background: #ef4444; }
+    .dot.yellow { background: #eab308; animation: blink 1s infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+    /* Form */
+    label { display: block; font-size: 0.8rem; font-weight: 600; color: #475569; margin-bottom: 4px; }
+    input { width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; margin-bottom: 1rem; outline: none; transition: border .2s; }
+    input:focus { border-color: #6366f1; }
+    button { width: 100%; padding: 10px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; transition: background .2s; }
+    #loginBtn  { background: #6366f1; color: white; }
+    #loginBtn:hover  { background: #4f46e5; }
+    #usersBtn  { background: #0ea5e9; color: white; margin-top: .75rem; }
+    #usersBtn:hover  { background: #0284c7; }
+    #logoutBtn { background: #e2e8f0; color: #475569; margin-top: .75rem; }
+    #logoutBtn:hover { background: #cbd5e1; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+
+    .msg { font-size: 0.85rem; padding: 8px 12px; border-radius: 8px; margin-top: .75rem; }
+    .msg.error   { background: #fee2e2; color: #b91c1c; }
+    .msg.success { background: #dcfce7; color: #15803d; }
+
+    /* Users table */
+    #usersSection { margin-top: 1.25rem; display: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th { background: #f1f5f9; padding: 8px; text-align: left; color: #475569; border-bottom: 1px solid #e2e8f0; }
+    td { padding: 7px 8px; border-bottom: 1px solid #f1f5f9; color: #1e293b; }
+    tr:last-child td { border: none; }
+
+    /* sections */
+    #loginSection  { display: block; }
+    #authedSection { display: none; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h1>🐳 K8s Demo App</h1>
+
+  <!-- Backend status indicator -->
+  <div class="status-bar">
+    <span class="dot yellow" id="statusDot"></span>
+    <span id="statusText">Checking backend…</span>
+  </div>
+
+  <!-- LOGIN -->
+  <div id="loginSection">
+    <label>Username</label>
+    <input type="text" id="username" placeholder="admin" />
+    <label>Password</label>
+    <input type="password" id="password" placeholder="••••••••" />
+    <button id="loginBtn" onclick="login()">Login</button>
+    <div id="loginMsg"></div>
+  </div>
+
+  <!-- AUTHENTICATED -->
+  <div id="authedSection">
+    <p style="color:#15803d; font-weight:600; margin-bottom:.5rem;">✅ Logged in as <span id="loggedUser"></span></p>
+    <button id="usersBtn" onclick="loadUsers()">📋 List All Users</button>
+    <div id="usersSection">
+      <table>
+        <thead><tr><th>ID</th><th>Username</th><th>Email</th><th>Created</th></tr></thead>
+        <tbody id="usersBody"></tbody>
+      </table>
+    </div>
+    <button id="logoutBtn" onclick="logout()">Logout</button>
+  </div>
+</div>
+
+<script>
+  // ── Config injected via env var at runtime ──────────────────────────────
+  // nginx replaces __BACKEND_URL__ with the actual value from BACKEND_URL env var
+  const BACKEND = "__BACKEND_URL__";
+
+  let authHeader = null;
+
+  // ── Status polling ───────────────────────────────────────────────────────
+  async function checkHealth() {
+    const dot  = document.getElementById("statusDot");
+    const text = document.getElementById("statusText");
+    try {
+      const r = await fetch(`${BACKEND}/health`, { signal: AbortSignal.timeout(3000) });
+      if (r.ok) {
+        dot.className = "dot green";
+        text.textContent = "Backend connected ✓";
+      } else { throw new Error(); }
+    } catch {
+      dot.className = "dot red";
+      text.textContent = "Backend unreachable ✗";
+    }
+  }
+  checkHealth();
+  setInterval(checkHealth, 5000);
+
+  // ── Login ────────────────────────────────────────────────────────────────
+  async function login() {
+    const u = document.getElementById("username").value.trim();
+    const p = document.getElementById("password").value;
+    const msg = document.getElementById("loginMsg");
+    if (!u || !p) { showMsg(msg, "Fill in both fields.", "error"); return; }
+
+    const encoded = btoa(`${u}:${p}`);
+    try {
+      const r = await fetch(`${BACKEND}/login`, {
+        method: "POST",
+        headers: { Authorization: `Basic ${encoded}` }
+      });
+      const data = await r.json();
+      if (r.ok) {
+        authHeader = `Basic ${encoded}`;
+        document.getElementById("loggedUser").textContent = u;
+        document.getElementById("loginSection").style.display  = "none";
+        document.getElementById("authedSection").style.display = "block";
+      } else {
+        showMsg(msg, data.detail || "Login failed.", "error");
+      }
+    } catch { showMsg(msg, "Cannot reach backend.", "error"); }
+  }
+
+  // ── List users ───────────────────────────────────────────────────────────
+  async function loadUsers() {
+    try {
+      const r = await fetch(`${BACKEND}/users`, {
+        headers: { Authorization: authHeader }
+      });
+      const users = await r.json();
+      const tbody = document.getElementById("usersBody");
+      tbody.innerHTML = users.map(u =>
+        `<tr><td>${u.id}</td><td>${u.username}</td><td>${u.email}</td><td>${u.created_at.slice(0,10)}</td></tr>`
+      ).join("");
+      document.getElementById("usersSection").style.display = "block";
+    } catch { alert("Failed to load users."); }
+  }
+
+  // ── Logout ───────────────────────────────────────────────────────────────
+  function logout() {
+    authHeader = null;
+    document.getElementById("usersSection").style.display  = "none";
+    document.getElementById("authedSection").style.display = "none";
+    document.getElementById("loginSection").style.display  = "block";
+    document.getElementById("username").value = "";
+    document.getElementById("password").value = "";
+  }
+
+  function showMsg(el, txt, type) {
+    el.textContent = txt;
+    el.className = `msg ${type}`;
+  }
+
+  // allow Enter key on password field
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("password").addEventListener("keydown", e => {
+      if (e.key === "Enter") login();
+    });
+  });
+</script>
+</body>
+</html>
